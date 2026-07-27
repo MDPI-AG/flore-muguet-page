@@ -245,10 +245,11 @@ a:focus-visible {
   text-align: center;
 }
 
-.cv-section p {
-  margin: 0 0 0.75rem;
-  font-size: 0.95rem;
-  color: var(--color-text-muted);
+.cv-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
 }
 
 .cv-link {
