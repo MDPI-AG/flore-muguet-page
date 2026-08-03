@@ -6,24 +6,41 @@ Static HTML/CSS site for [floremuguet.com](https://www.floremuguet.com/), deploy
 
 ## Overview
 
-A single-page biography site for Flore Muguet, doctor in social anthropology affiliated with the GSRL laboratory in Paris. The site presents academic profile links, a portrait, biography text, and a downloadable French CV.
+A bilingual biography site for Flore Muguet, doctor in social anthropology affiliated with the GSRL laboratory in Paris. The site presents academic profile links, a portrait, biography text, downloadable CVs, and a French HTML edition of the doctoral thesis.
 
 ## Project structure
 
 ```
 .
-├── index.html              # Main page
+├── index.html              # English biography
+├── fr/
+│   ├── index.html          # French biography
+│   └── these/              # HTML thesis edition (landing + chapters)
 ├── css/
 │   └── styles.css          # Site styles
 ├── assets/
-│   ├── portrait.jpg        # Optimized portrait (600×900)
-│   ├── portrait.webp       # WebP variant for modern browsers
-│   ├── favicon.svg         # Site favicon
-│   └── cv-flore-muguet-2026.pdf
-├── robots.txt              # Search engine directives
-├── sitemap.xml             # XML sitemap
-├── netlify.toml            # Netlify deployment config
+│   ├── portrait.jpg
+│   ├── portrait.webp
+│   ├── favicon.svg
+│   ├── cv-*-flore-muguet-2026.pdf
+│   ├── BURNING.MAN-DPW_These...pdf
+│   └── these/              # Extracted thesis figures
+├── scripts/
+│   ├── generate_thesis_html.py
+│   └── requirements.txt
+├── robots.txt
+├── sitemap.xml
+├── netlify.toml
 └── README.md
+```
+
+## Thesis HTML edition
+
+The French thesis is published under `/fr/these/` as chaptered HTML generated from the HAL PDF:
+
+```bash
+pip install -r scripts/requirements.txt
+python3 scripts/generate_thesis_html.py
 ```
 
 ## Deployment
@@ -38,7 +55,7 @@ The production domain [https://www.floremuguet.com](https://www.floremuguet.com)
 
 - Semantic HTML5 with proper heading hierarchy
 - Meta description, canonical URL, Open Graph, and Twitter Card tags
-- JSON-LD structured data (`Person` + `WebPage` schema)
+- JSON-LD structured data (`Person` + `WebPage` / `Thesis` / `Chapter` schema)
 - `robots.txt` and `sitemap.xml`
 - Optimized images with WebP via `<picture>` element
 
@@ -51,7 +68,7 @@ The production domain [https://www.floremuguet.com](https://www.floremuguet.com)
 
 ## Updating content
 
-Edit `index.html` directly for text changes. Replace files in `assets/` for new portrait or CV versions, then update the `lastmod` date in `sitemap.xml` if needed.
+Edit `index.html` / `fr/index.html` directly for biography text. Replace files in `assets/` for new portrait or CV versions, then update the `lastmod` date in `sitemap.xml` if needed. Regenerate the thesis HTML with the script above after replacing the PDF.
 
 ## Local preview
 
@@ -69,4 +86,4 @@ Then open [http://localhost:8000](http://localhost:8000).
 
 ## License
 
-Content © Flore Muguet. All rights reserved.
+Content © Flore Muguet. Thesis published under CC BY-NC-ND 4.0 (HAL deposit).
