@@ -215,7 +215,7 @@ class PageImage:
 
 @dataclass
 class Block:
-    kind: str  # heading1|heading2|heading3|paragraph|blockquote|figure|footnote|list
+    kind: str  # heading1|heading2|heading3|paragraph|figure|footnote|list
     text: str = ""
     level: int = 0
     figure_id: str = ""
@@ -591,16 +591,6 @@ def postprocess_blocks(blocks: list[Block]) -> list[Block]:
             if block.text and block.text[0].islower() and prev and prev[-1] not in ".!?…»:":
                 out[-1].text = dehyphenate_join(prev, block.text)
                 continue
-        # Continue an open quotation into following paragraphs
-        if out and out[-1].kind == "blockquote" and block.kind in {"paragraph", "blockquote"}:
-            prev = out[-1].text.rstrip()
-            if not prev.endswith(("»", '"')):
-                out[-1].text = dehyphenate_join(out[-1].text, block.text)
-                continue
-        if out and block.kind == "blockquote" and out[-1].kind == "blockquote":
-            if not out[-1].text.rstrip().endswith(("»", '"')):
-                out[-1].text = dehyphenate_join(out[-1].text, block.text)
-                continue
         out.append(block)
 
     seen: dict[str, int] = {}
@@ -708,10 +698,7 @@ def parse_groups_to_blocks(
             i += 1
             continue
 
-        if text.startswith("«") or text.startswith('"'):
-            blocks.append(Block(kind="blockquote", text=text))
-        else:
-            blocks.append(Block(kind="paragraph", text=text))
+        blocks.append(Block(kind="paragraph", text=text))
         i += 1
 
     figure_queue.extend(pending_images)
@@ -762,8 +749,6 @@ def render_blocks_html(blocks: list[Block]) -> str:
             chunks.append(f'<h3 id="{esc(block.anchor)}">{esc(block.text)}</h3>')
         elif block.kind == "heading3":
             chunks.append(f'<h4 id="{esc(block.anchor)}">{esc(block.text)}</h4>')
-        elif block.kind == "blockquote":
-            chunks.append(f"<blockquote><p>{linkify(block.text)}</p></blockquote>")
         elif block.kind == "figure":
             caption = esc(block.caption)
             credit = f'<span class="figure-credit">{esc(block.credit)}</span>' if block.credit else ""
