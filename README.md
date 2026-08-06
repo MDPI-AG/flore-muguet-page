@@ -12,10 +12,12 @@ A bilingual biography site for Flore Muguet, doctor in social anthropology affil
 
 ```
 .
-├── index.html              # English biography
+├── index.html              # English biography (synced from content)
 ├── fr/
-│   ├── index.html          # French biography
+│   ├── index.html          # French biography (synced from content)
 │   └── these/              # HTML thesis edition (landing + chapters)
+├── content/
+│   └── pages/              # Editable biography content (Netlify Visual Editor)
 ├── css/
 │   └── styles.css          # Site styles
 ├── assets/
@@ -27,7 +29,11 @@ A bilingual biography site for Flore Muguet, doctor in social anthropology affil
 │   └── these/              # Extracted thesis figures
 ├── scripts/
 │   ├── generate_thesis_html.py
+│   ├── sync-content.mjs    # Syncs JSON content → HTML
+│   ├── dev.mjs             # Local/Visual Editor preview server
 │   └── requirements.txt
+├── stackbit.config.ts      # Netlify Visual Editor config
+├── package.json
 ├── robots.txt
 ├── sitemap.xml
 ├── netlify.toml
@@ -43,13 +49,42 @@ pip install -r scripts/requirements.txt
 python3 scripts/generate_thesis_html.py
 ```
 
+## Netlify Visual Editor
+
+Biography and thesis pages are editable in [Netlify Visual Editor](https://docs.netlify.com/manage/visual-editor/) via Git CMS.
+
+Visual Editor cannot write raw `.html` files — editable copy lives in JSON and is synced into the HTML:
+
+| Editor content | Published page |
+|----------------|----------------|
+| `content/pages/index.json` | `/` (English biography) |
+| `content/pages/fr.json` | `/fr/` (French biography) |
+| `content/pages/these.json` | `/fr/these/` (thesis landing) |
+| `content/pages/these-*.json` | `/fr/these/<section>/` (chapters, annexes, etc.) |
+
+```bash
+npm install
+npm run build     # sync JSON → HTML
+npm run extract   # (re)build JSON + annotations from HTML (after PDF regenerate)
+npm run dev       # watch + serve (used by Visual Editor)
+```
+
+Local Visual Editor preview (after installing the CLI globally):
+
+```bash
+npm install -g @stackbit/cli
+npm run dev          # terminal 1
+stackbit dev         # terminal 2 → http://localhost:8090/_stackbit
+```
+
+After regenerating thesis HTML from the PDF (`python3 scripts/generate_thesis_html.py`), run `npm run extract` then `npm run build` so Visual Editor content stays aligned with the new HTML.
 ## Deployment
 
 This site is deployed on Netlify at [https://floremuguet.netlify.app](https://floremuguet.netlify.app).
 
 The production domain [https://www.floremuguet.com](https://www.floremuguet.com) is configured as a custom domain (CNAME) pointing to the Netlify site. Netlify handles HTTPS for both the `*.netlify.app` subdomain and the custom domain.
 
-⚠️ Changes to this GitHub repository are automatically deployed to Netlify (typically within 2-3 minutes).
+⚠️ Changes to this GitHub repository are automatically deployed to Netlify (typically within 2-3 minutes). The build runs `npm run build` to sync Visual Editor content into HTML before publish.
 
 ## SEO
 
@@ -68,18 +103,24 @@ The production domain [https://www.floremuguet.com](https://www.floremuguet.com)
 
 ## Updating content
 
-Edit `index.html` / `fr/index.html` directly for biography text. Replace files in `assets/` for new portrait or CV versions, then update the `lastmod` date in `sitemap.xml` if needed. Regenerate the thesis HTML with the script above after replacing the PDF.
+**Biography & thesis (preferred):** edit via Netlify Visual Editor, or change files under `content/pages/` and run `npm run build`.
+
+**Biography (manual):** you can still edit `index.html` / `fr/index.html` directly, but keep the matching JSON in sync if Visual Editor is in use.
+
+Replace files in `assets/` for new portrait or CV versions, then update the `lastmod` date in `sitemap.xml` if needed. Regenerate the thesis HTML with the script above after replacing the PDF, then run `npm run extract && npm run build`.
 
 ## Local preview
 
-Serve the project root with any static file server:
+```bash
+npm install
+npm run dev
+```
+
+Or serve the project root with any static file server after syncing:
 
 ```bash
-# Python 3
+npm run build
 python3 -m http.server 8000
-
-# Node.js (npx)
-npx serve .
 ```
 
 Then open [http://localhost:8000](http://localhost:8000).

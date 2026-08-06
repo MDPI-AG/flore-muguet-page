@@ -8,6 +8,9 @@ Usage:
 Outputs:
     assets/these/*.jpg   — extracted, web-optimized figures
     fr/these/**/*.html   — landing page + chapter pages
+
+After regenerating HTML, refresh Visual Editor content with:
+    npm run extract && npm run build
 """
 
 from __future__ import annotations
