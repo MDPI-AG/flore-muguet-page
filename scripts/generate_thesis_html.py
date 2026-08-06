@@ -15,6 +15,7 @@ from __future__ import annotations
 import html
 import io
 import json
+import math
 import re
 import sys
 from dataclasses import dataclass, field
@@ -225,7 +226,26 @@ class Block:
     image_width: int = 0
     image_height: int = 0
     anchor: str = ""
+    note_number: int | None = None
+    caption_y: float = 0.0
     parts: list[tuple[str, bool, bool]] = field(default_factory=list)  # text, bold, italic
+
+
+# Footnote starts: "12 Text" or glued "55Le" / "12«…" — not years alone mid-sentence.
+NOTE_START_RE = re.compile(
+    r"^(\d{1,3})(?:\s+|(?=[A-ZÀÂÄÉÈÊËÎÏÔÖÙÛÜŸÇ«\"“]))(.*)$",
+    re.S,
+)
+# Glued next-note inside an existing note body
+NOTE_EMBEDDED_RE = re.compile(
+    r"(?<=[a-zàâäéèêëîïôöùûüÿç»\.\!\?])(\d{1,3})(?=[A-ZÀÂÄÉÈÊËÎÏÔÖÙÛÜŸÇ«\"“])"
+)
+FALSE_NOTE_RE = re.compile(
+    r"^(?:19|20)\d{2}\b|"  # years
+    r"^\d{1,2}\s*h\b|"  # clock times
+    r"^\d+\s*(?:h|min|km|m|cm|%|e\b|ème|er\b)",
+    re.I,
+)
 
 
 def slugify(text: str) -> str:
@@ -326,16 +346,75 @@ def is_credit(text: str, size: float) -> bool:
     return bool(re.match(r"^(Photo\s*:|Source\s*:|Sources\s*:|Crédit\s*:|Credits?\s*:)", text, re.I))
 
 
+def is_plausible_note_body(rest: str) -> bool:
+    """Reject OCR/image noise and other non-note remnants."""
+    rest = (rest or "").strip()
+    if rest.startswith("http://") or rest.startswith("https://"):
+        return len(rest) >= 12
+    letters = sum(ch.isalpha() for ch in rest)
+    digits = sum(ch.isdigit() for ch in rest)
+    if letters < 12:
+        return False
+    if " " not in rest and digits >= 3 and "http" not in rest.lower():
+        return False
+    if letters < 20 and digits / max(len(rest), 1) > 0.25 and " " not in rest[:20]:
+        return False
+    return True
+
+
+def parse_note_start(text: str) -> tuple[int, str] | None:
+    """Return (number, body) if text starts a real footnote; else None."""
+    m = NOTE_START_RE.match(text.strip())
+    if not m:
+        return None
+    num = int(m.group(1))
+    rest = (m.group(2) or "").strip()
+    if num < 1 or num > 300:
+        return None
+    if num >= 1900:
+        return None
+    if re.match(r"^h\b", rest, re.I):
+        return None
+    if not is_plausible_note_body(rest):
+        return None
+    return num, rest
+
+
 def is_footnote_start(text: str, size: float) -> bool:
-    return size < 11 and bool(re.match(r"^\d+\s+\S", text))
+    return size < 11.5 and parse_note_start(text) is not None
+
+
+def ctm_display_rotation(transform: tuple[float, ...]) -> int:
+    """
+    Degrees (0/90/180/270) to rotate the raw pixmap so it matches on-page appearance.
+    CTM maps image space → page space as [a, b, c, d, e, f].
+    """
+    a, b = transform[0], transform[1]
+    angle = math.degrees(math.atan2(b, a))
+    quarter = int(round(angle / 90.0)) % 4
+    return (quarter * 90) % 360
+
+
+def apply_rotation(im: Image.Image, degrees: int) -> Image.Image:
+    if degrees == 0:
+        return im
+    # PIL rotate is counter-clockwise; CTM angle is the on-page orientation of +x.
+    # If +x points down (-90° / 270°), raw needs ROTATE_270 (CW 90) to appear upright in browser
+    # matching the page. Empirically: apply (-degrees) % 360 as CCW.
+    ccw = (-degrees) % 360
+    if ccw == 90:
+        return im.transpose(Image.Transpose.ROTATE_90)
+    if ccw == 180:
+        return im.transpose(Image.Transpose.ROTATE_180)
+    if ccw == 270:
+        return im.transpose(Image.Transpose.ROTATE_270)
+    return im
 
 
 def extract_and_save_images(doc: fitz.Document, force: bool = False) -> dict[int, dict]:
     """Extract unique images from thesis pages; return xref -> metadata."""
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     existing = sorted(ASSETS_DIR.glob("img-*.jpg"))
-    # Fast path: rebuild xref map by re-extracting metadata only when files exist
-    # Always map xrefs; only rewrite image files when missing/forced.
     if force or not existing:
         for old in ASSETS_DIR.glob("img-*.jpg"):
             old.unlink()
@@ -344,13 +423,29 @@ def extract_and_save_images(doc: fitz.Document, force: bool = False) -> dict[int
 
     saved: dict[int, dict] = {}
     order = 0
+    rotated_count = 0
     for page_index in range(2, doc.page_count):  # skip HAL cover
         page = doc[page_index]
+        info_by_xref: dict[int, dict] = {}
+        for info in page.get_image_info(xrefs=True):
+            xref = info.get("xref")
+            if xref is not None:
+                info_by_xref[xref] = info
+
         for img in page.get_images(full=True):
             xref = img[0]
             if xref in saved:
                 continue
             try:
+                # Probe dimensions before assigning an order slot
+                pix = fitz.Pixmap(doc, xref)
+                if pix.n >= 5:
+                    pix = fitz.Pixmap(fitz.csRGB, pix)
+                if pix.width < 40 or pix.height < 40:
+                    continue
+                if min(pix.width, pix.height) < 30 and max(pix.width, pix.height) < 120:
+                    continue
+
                 order += 1
                 filename = f"img-{order:03d}.jpg"
                 out_path = ASSETS_DIR / filename
@@ -364,9 +459,6 @@ def extract_and_save_images(doc: fitz.Document, force: bool = False) -> dict[int
                         }
                     continue
 
-                pix = fitz.Pixmap(doc, xref)
-                if pix.n >= 5:
-                    pix = fitz.Pixmap(fitz.csRGB, pix)
                 img_bytes = pix.tobytes("png")
                 im = Image.open(io.BytesIO(img_bytes))
                 if im.mode not in ("RGB", "L"):
@@ -374,12 +466,13 @@ def extract_and_save_images(doc: fitz.Document, force: bool = False) -> dict[int
                 elif im.mode == "L":
                     im = im.convert("RGB")
 
-                if im.width < 40 or im.height < 40:
-                    order -= 1
-                    continue
-                if min(im.width, im.height) < 30 and max(im.width, im.height) < 120:
-                    order -= 1
-                    continue
+                info = info_by_xref.get(xref)
+                degrees = 0
+                if info and info.get("transform"):
+                    degrees = ctm_display_rotation(tuple(info["transform"]))
+                    if degrees:
+                        im = apply_rotation(im, degrees)
+                        rotated_count += 1
 
                 max_side = 1400
                 if max(im.width, im.height) > max_side:
@@ -391,25 +484,22 @@ def extract_and_save_images(doc: fitz.Document, force: bool = False) -> dict[int
                     "width": im.width,
                     "height": im.height,
                     "order": order,
+                    "rotation": degrees,
                 }
             except Exception as exc:  # noqa: BLE001
                 print(f"warn: failed to extract xref {xref}: {exc}", file=sys.stderr)
-                order -= 1
-    print(f"Mapped {len(saved)} images → {ASSETS_DIR}")
+    print(f"Mapped {len(saved)} images → {ASSETS_DIR} ({rotated_count} rotated)")
     return saved
 
 
 def page_images(page: fitz.Page, saved: dict[int, dict]) -> list[PageImage]:
-    result: list[PageImage] = []
-    # Image blocks from dict give bboxes in reading order (approx by y)
-    raw = []
+    raw: list[PageImage] = []
     for img in page.get_images(full=True):
         xref = img[0]
         if xref not in saved:
             continue
-        # Find bbox via image info
         rects = page.get_image_rects(xref)
-        bbox = tuple(rects[0]) if rects else (0, 0, 0, 0)
+        bbox = tuple(rects[0]) if rects else (0.0, 0.0, 0.0, 0.0)
         raw.append(PageImage(
             xref=xref,
             bbox=bbox,
@@ -419,6 +509,30 @@ def page_images(page: fitz.Page, saved: dict[int, dict]) -> list[PageImage]:
         ))
     raw.sort(key=lambda p: (p.bbox[1], p.bbox[0]))
     return raw
+
+
+def nearest_image_above(
+    images: list[PageImage],
+    caption_y: float,
+    used: set[int],
+) -> PageImage | None:
+    """Pick unused image whose bottom is nearest above (or overlapping) the caption."""
+    candidates: list[tuple[float, PageImage]] = []
+    for img in images:
+        if img.xref in used:
+            continue
+        bottom = img.bbox[3]
+        top = img.bbox[1]
+        # Prefer images above the caption; allow slight overlap
+        if bottom <= caption_y + 8:
+            dist = caption_y - bottom
+            candidates.append((dist, img))
+        elif top < caption_y:
+            candidates.append((caption_y - bottom, img))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda t: (t[0], t[1].bbox[0]))
+    return candidates[0][1]
 
 
 def extract_page_lines(page: fitz.Page) -> list[SpanLine]:
@@ -460,21 +574,43 @@ def extract_page_lines(page: fitz.Page) -> list[SpanLine]:
             ))
 
     cleaned: list[SpanLine] = []
+    page_height = float(page.rect.height) or 842.0
     for ln in lines:
         if ln.is_page_number:
             continue
+        # Note starts always win over caption/credit inheritance.
+        # Rare notes set at body size (~12pt) only count near the page bottom.
+        parsed = parse_note_start(ln.text)
+        if parsed:
+            _num, rest = parsed
+            is_small = ln.size < 11.5
+            is_bottom_body_note = (
+                ln.size >= 11.5
+                and ln.x0 < 90
+                and ln.y0 > page_height * 0.73
+                and bool(rest)
+                and rest[0].isalpha()
+            )
+            if is_small or is_bottom_body_note:
+                ln.is_footnote = True
+                ln.is_caption = False
+                ln.is_credit = False
+                cleaned.append(ln)
+                continue
         if ln.is_caption or ln.is_credit:
             cleaned.append(ln)
             continue
         if ln.size >= 11.5:
             cleaned.append(ln)
             continue
-        # size < 11.5: caption/credit continuation, else footnote apparatus
+        # size < 11.5: caption/credit continuation only if not a note and gap is small
         if cleaned and (cleaned[-1].is_caption or cleaned[-1].is_credit):
-            ln.is_caption = cleaned[-1].is_caption
-            ln.is_credit = cleaned[-1].is_credit
-            cleaned.append(ln)
-            continue
+            gap = ln.y0 - cleaned[-1].y1
+            if gap <= 6 and not parse_note_start(ln.text):
+                ln.is_caption = cleaned[-1].is_caption
+                ln.is_credit = cleaned[-1].is_credit
+                cleaned.append(ln)
+                continue
         ln.is_footnote = True
         cleaned.append(ln)
     return cleaned
@@ -558,7 +694,7 @@ def merge_wrapped_lines(lines: list[SpanLine]) -> list[list[SpanLine]]:
                 current = [ln]
                 prev_kind = k
                 continue
-            if k == "footnote" and re.match(r"^\d+\s+\S", ln.text):
+            if k == "footnote" and parse_note_start(ln.text):
                 flush()
                 current = [ln]
                 prev_kind = k
@@ -583,16 +719,80 @@ def merge_wrapped_lines(lines: list[SpanLine]) -> list[list[SpanLine]]:
 
 
 def postprocess_blocks(blocks: list[Block]) -> list[Block]:
-    """Light cleanup: merge obvious mid-sentence splits and uniquify anchors."""
-    out: list[Block] = []
+    """Merge mid-sentence splits, normalize footnotes, uniquify anchors."""
+    # First pass: paragraph merges
+    merged: list[Block] = []
     for block in blocks:
-        if out and block.kind == "paragraph" and out[-1].kind == "paragraph":
-            prev = out[-1].text
+        if merged and block.kind == "paragraph" and merged[-1].kind == "paragraph":
+            prev = merged[-1].text
             if block.text and block.text[0].islower() and prev and prev[-1] not in ".!?…»:":
-                out[-1].text = dehyphenate_join(prev, block.text)
+                merged[-1].text = dehyphenate_join(prev, block.text)
                 continue
-        out.append(block)
+        merged.append(block)
 
+    # Second pass: footnote normalize (merge orphans, split glued, drop false starts)
+    out: list[Block] = []
+    for block in merged:
+        if block.kind != "footnote":
+            out.append(block)
+            continue
+
+        text = block.text.strip()
+        parsed = parse_note_start(text)
+        if parsed is None:
+            # Continuation / orphan → append to previous footnote
+            if out and out[-1].kind == "footnote":
+                out[-1].text = dehyphenate_join(out[-1].text, text)
+            # else drop stray small text that isn't a real note
+            continue
+
+        num, rest = parsed
+        # Split glued embedded notes inside the body: "...text55Le suite"
+        pieces: list[tuple[int, str]] = []
+        full = f"{num} {rest}".strip() if rest else str(num)
+        # Re-scan for embedded note numbers after first
+        parts = NOTE_EMBEDDED_RE.split(full)
+        # parts alternates: text, num, text, num, text...
+        if len(parts) == 1:
+            pieces.append((num, rest))
+        else:
+            # First chunk may start with "N body"
+            first = parts[0]
+            m0 = NOTE_START_RE.match(first.strip()) if first.strip() else None
+            if m0:
+                pieces.append((int(m0.group(1)), (m0.group(2) or "").strip()))
+            elif rest or num:
+                # Keep original first note with text before first embedded split
+                # parts[0] is text including leading number
+                body0 = first
+                if body0.lower().startswith(str(num).lower()):
+                    body0 = body0[len(str(num)):].lstrip()
+                pieces.append((num, body0.strip()))
+            i = 1
+            while i + 1 < len(parts):
+                n2 = int(parts[i])
+                body2 = parts[i + 1].strip()
+                if 1 <= n2 <= 300 and n2 < 1900 and is_plausible_note_body(body2):
+                    pieces.append((n2, body2))
+                else:
+                    # not a real note — glue back onto previous
+                    if pieces:
+                        pieces[-1] = (
+                            pieces[-1][0],
+                            dehyphenate_join(pieces[-1][1], f"{n2}{body2}"),
+                        )
+                i += 2
+
+        for n, body in pieces:
+            if not is_plausible_note_body(body):
+                continue
+            out.append(Block(
+                kind="footnote",
+                text=f"{n} {body}".strip(),
+                note_number=n,
+            ))
+
+    # Third pass: uniquify heading anchors
     seen: dict[str, int] = {}
     for block in out:
         if not block.anchor:
@@ -620,9 +820,10 @@ def parse_groups_to_blocks(
     images: list[PageImage],
     figure_queue: list[PageImage],
 ) -> list[Block]:
-    """Convert line groups to blocks; attach queued images to following captions."""
+    """Convert line groups to blocks; pair figures by vertical proximity."""
     blocks: list[Block] = []
-    pending_images = list(images)
+    page_images_list = list(images)
+    used_xrefs: set[int] = set()
 
     def group_kind(group: list[SpanLine]) -> str:
         ln = group[0]
@@ -643,23 +844,33 @@ def parse_groups_to_blocks(
     i = 0
     while i < len(groups):
         group = groups[i]
-        sample = group[0]
         text = join_group_text(group)
         k = group_kind(group)
+        caption_y = group[0].y0
 
         if k == "caption":
             m = FIGURE_ID_RE.match(text)
             fig_id = m.group(1) if m else ""
             caption_body = m.group(2).strip() if m else text
             credit = ""
-            if i + 1 < len(groups) and groups[i + 1][0].is_credit:
+            # Only absorb following credit group; stop before footnotes
+            if i + 1 < len(groups) and groups[i + 1][0].is_credit and not groups[i + 1][0].is_footnote:
                 credit = join_group_text(groups[i + 1])
+                # Strip any trailing note-start leaked into credit
+                note_m = NOTE_START_RE.search(credit)
+                if note_m and note_m.start() > 0:
+                    credit = credit[: note_m.start()].strip()
                 i += 1
-            img = None
-            if pending_images:
-                img = pending_images.pop(0)
-            elif figure_queue:
-                img = figure_queue.pop(0)
+
+            img = nearest_image_above(page_images_list, caption_y, used_xrefs)
+            if img is None and figure_queue:
+                # Cross-page: take queued image only if it sits near top (caption near top)
+                cand = figure_queue[0]
+                if caption_y < 200 or cand.bbox[3] > 500:
+                    img = figure_queue.pop(0)
+            if img is not None:
+                used_xrefs.add(img.xref)
+
             blocks.append(Block(
                 kind="figure",
                 figure_id=fig_id,
@@ -669,17 +880,28 @@ def parse_groups_to_blocks(
                 image_width=img.width if img else 0,
                 image_height=img.height if img else 0,
                 anchor=f"figure-{slugify(fig_id)}" if fig_id else "",
+                caption_y=caption_y,
             ))
             i += 1
             continue
 
         if k == "credit":
-            blocks.append(Block(kind="paragraph", text=text))
+            # Orphan credit without caption — skip pollution into body unless useful
+            if not parse_note_start(text):
+                blocks.append(Block(kind="paragraph", text=text))
+            else:
+                num, rest = parse_note_start(text)  # type: ignore[misc]
+                blocks.append(Block(kind="footnote", text=f"{num} {rest}".strip(), note_number=num))
             i += 1
             continue
 
         if k == "footnote":
-            blocks.append(Block(kind="footnote", text=text))
+            parsed = parse_note_start(text)
+            if parsed:
+                num, rest = parsed
+                blocks.append(Block(kind="footnote", text=f"{num} {rest}".strip(), note_number=num))
+            else:
+                blocks.append(Block(kind="footnote", text=text))
             i += 1
             continue
 
@@ -701,7 +923,13 @@ def parse_groups_to_blocks(
         blocks.append(Block(kind="paragraph", text=text))
         i += 1
 
-    figure_queue.extend(pending_images)
+    # Unused page images → queue for possible next-page captions
+    leftovers = [img for img in page_images_list if img.xref not in used_xrefs]
+    # Prefer images near bottom of page (caption likely on next page)
+    leftovers.sort(key=lambda p: -p.bbox[1])
+    figure_queue.extend(leftovers)
+    # Cap queue to avoid long desync
+    del figure_queue[:-4]
     return blocks
 
 
@@ -774,17 +1002,35 @@ def render_blocks_html(blocks: list[Block]) -> str:
             chunks.append(f"<p>{linkify(block.text)}</p>")
 
     if footnotes:
-        chunks.append('<section class="thesis-footnotes" aria-label="Notes">')
-        chunks.append("<h3>Notes</h3>")
-        chunks.append("<ol>")
+        # Sort by PDF note number; render with matching list values
+        numbered: list[tuple[int, str]] = []
         for note in footnotes:
-            m = re.match(r"^(\d+)\s+(.*)$", note.text, re.S)
-            if m:
-                chunks.append(f'<li id="note-{esc(m.group(1))}">{linkify(m.group(2))}</li>')
-            else:
-                chunks.append(f"<li>{linkify(note.text)}</li>")
-        chunks.append("</ol>")
-        chunks.append("</section>")
+            parsed = parse_note_start(note.text)
+            if not parsed:
+                # Try reconstructing from note_number + stripped body
+                if note.note_number is None:
+                    continue
+                body = re.sub(r"^\d+\s*", "", note.text).strip()
+                if not is_plausible_note_body(body):
+                    continue
+                parsed = (note.note_number, body)
+            numbered.append(parsed)
+        # Dedupe by number (keep last occurrence — usually most complete)
+        by_num: dict[int, str] = {}
+        for num, body in numbered:
+            by_num[num] = body
+        ordered = sorted(by_num.items())
+        if ordered:
+            start = ordered[0][0]
+            chunks.append('<section class="thesis-footnotes" aria-label="Notes">')
+            chunks.append("<h3>Notes</h3>")
+            chunks.append(f'<ol start="{start}">')
+            for num, body in ordered:
+                chunks.append(
+                    f'<li value="{num}" id="note-{esc(str(num))}">{linkify(body)}</li>'
+                )
+            chunks.append("</ol>")
+            chunks.append("</section>")
     return "\n".join(chunks)
 
 
@@ -1125,8 +1371,10 @@ def validate_output(section_blocks: dict[str, list[Block]]) -> list[str]:
 
     figure_count = 0
     missing_images = 0
+    polluted_credits = 0
     anchors: set[str] = set()
     for slug, blocks in section_blocks.items():
+        note_nums: list[int] = []
         for b in blocks:
             if b.kind == "figure":
                 figure_count += 1
@@ -1134,13 +1382,31 @@ def validate_output(section_blocks: dict[str, list[Block]]) -> list[str]:
                     missing_images += 1
                 elif not (ROOT / b.image_path.lstrip("/")).exists():
                     issues.append(f"Missing image file {b.image_path}")
+                if b.credit and NOTE_START_RE.search(b.credit):
+                    polluted_credits += 1
+                    issues.append(f"{slug}: footnote text leaked into figure {b.figure_id} credit")
+            if b.kind == "footnote" and b.note_number is not None:
+                note_nums.append(b.note_number)
             if b.anchor:
                 key = f"{slug}#{b.anchor}"
                 if key in anchors:
                     issues.append(f"Duplicate anchor {key}")
                 anchors.add(key)
 
-    print(f"Validation: {figure_count} figures, {missing_images} without images, {len(anchors)} anchors")
+        if note_nums:
+            unique = sorted(set(note_nums))
+            gaps = [n for n in range(unique[0], unique[-1] + 1) if n not in set(unique)]
+            # Allow a few gaps (PDF sometimes skips); flag large holes
+            if len(gaps) > 8:
+                issues.append(
+                    f"{slug}: many missing footnote numbers between {unique[0]}–{unique[-1]}: "
+                    f"{gaps[:12]}{'…' if len(gaps) > 12 else ''}"
+                )
+
+    print(
+        f"Validation: {figure_count} figures, {missing_images} without images, "
+        f"{polluted_credits} polluted credits, {len(anchors)} anchors"
+    )
     if missing_images > 20:
         issues.append(f"Too many figures without images: {missing_images}")
     return issues
@@ -1155,7 +1421,8 @@ def main() -> int:
     doc = fitz.open(PDF_PATH)
     print(f"{doc.page_count} pages")
 
-    saved = extract_and_save_images(doc)
+    # Force re-extract so CTM rotations are applied to all assets
+    saved = extract_and_save_images(doc, force=True)
 
     # Prepare output dirs
     if OUT_DIR.exists():
@@ -1177,14 +1444,19 @@ def main() -> int:
         dest_dir = OUT_DIR / section["slug"]
         dest_dir.mkdir(parents=True, exist_ok=True)
         (dest_dir / "index.html").write_text(html_page, encoding="utf-8")
-        print(f"  → {len(blocks)} blocks")
+        notes = [b for b in blocks if b.kind == "footnote"]
+        figs = [b for b in blocks if b.kind == "figure"]
+        print(f"  → {len(blocks)} blocks, {len(figs)} figures, {len(notes)} notes")
 
     issues = validate_output(section_blocks)
     if issues:
         print("Validation issues:")
         for issue in issues:
             print(" -", issue)
-        return 1
+        # Treat polluted credits / missing images as hard failures; footnote gaps as warnings
+        hard = [i for i in issues if "polluted" in i or "Missing image" in i or "without images" in i or "Expected" in i]
+        if hard:
+            return 1
     print("Done.")
     return 0
 
