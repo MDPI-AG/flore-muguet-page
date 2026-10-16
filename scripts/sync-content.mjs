@@ -25,21 +25,6 @@ const BIOGRAPHY_PAGES = [
   },
 ];
 
-const THESIS_SECTIONS = [
-  { slug: 'front', htmlFile: 'fr/these/front/index.html' },
-  { slug: 'introduction', htmlFile: 'fr/these/introduction/index.html' },
-  { slug: 'chapitre-1', htmlFile: 'fr/these/chapitre-1/index.html' },
-  { slug: 'chapitre-2', htmlFile: 'fr/these/chapitre-2/index.html' },
-  { slug: 'chapitre-3', htmlFile: 'fr/these/chapitre-3/index.html' },
-  { slug: 'chapitre-4', htmlFile: 'fr/these/chapitre-4/index.html' },
-  { slug: 'chapitre-5', htmlFile: 'fr/these/chapitre-5/index.html' },
-  { slug: 'chapitre-6', htmlFile: 'fr/these/chapitre-6/index.html' },
-  { slug: 'conclusion', htmlFile: 'fr/these/conclusion/index.html' },
-  { slug: 'bibliographie', htmlFile: 'fr/these/bibliographie/index.html' },
-  { slug: 'annexes', htmlFile: 'fr/these/annexes/index.html' },
-  { slug: 'resume', htmlFile: 'fr/these/resume/index.html' },
-];
-
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -72,10 +57,6 @@ function replaceMarkedRegion(html, fieldName, innerHtml) {
     throw new Error(`Missing <!--sb:${fieldName}--> markers in HTML`);
   }
   return html.slice(0, startIdx + start.length) + innerHtml + html.slice(endIdx);
-}
-
-function hasMarkedRegion(html, fieldName) {
-  return html.includes(`<!--sb:${fieldName}-->`) && html.includes(`<!--/sb:${fieldName}-->`);
 }
 
 function replaceTextField(html, fieldPath, text) {
@@ -133,59 +114,6 @@ function syncBiographyPage({ contentFile, htmlFile }) {
   console.log(`Synced ${contentFile} → ${htmlFile}`);
 }
 
-function syncThesisLanding() {
-  const contentFile = 'content/pages/these.json';
-  const htmlFile = 'fr/these/index.html';
-  const content = JSON.parse(fs.readFileSync(path.join(root, contentFile), 'utf8'));
-  const htmlPath = path.join(root, htmlFile);
-  let html = fs.readFileSync(htmlPath, 'utf8');
-
-  html = syncSeo(html, content);
-  html = replaceTextField(html, 'kicker', content.kicker);
-  html = replaceTextField(html, 'heading', content.heading);
-  html = replaceMarkedRegion(html, 'meta', content.meta);
-  html = replaceMarkedRegion(html, 'license', content.license);
-  html = replaceTextField(html, 'abstractHeadingFr', content.abstractHeadingFr);
-  html = replaceMarkedRegion(
-    html,
-    'abstractFr',
-    `\n            <p>${content.abstractFr}</p>\n          `
-  );
-  html = replaceTextField(html, 'abstractHeadingEn', content.abstractHeadingEn);
-  html = replaceMarkedRegion(
-    html,
-    'abstractEn',
-    `\n            <p lang="en">${content.abstractEn}</p>\n          `
-  );
-  html = replaceTextField(html, 'tocHeading', content.tocHeading);
-  html = replaceMarkedRegion(html, 'toc', `\n            ${content.toc}\n          `);
-
-  fs.writeFileSync(htmlPath, html);
-  console.log(`Synced ${contentFile} → ${htmlFile}`);
-}
-
-function syncThesisSection({ slug, htmlFile }) {
-  const contentFile = `content/pages/these-${slug}.json`;
-  const content = JSON.parse(fs.readFileSync(path.join(root, contentFile), 'utf8'));
-  const htmlPath = path.join(root, htmlFile);
-  let html = fs.readFileSync(htmlPath, 'utf8');
-
-  html = syncSeo(html, content);
-  html = replaceTextField(html, 'heading', content.heading);
-  html = replaceMarkedRegion(html, 'body', `\n          ${content.body}\n          `);
-
-  if (hasMarkedRegion(html, 'pageToc')) {
-    html = replaceMarkedRegion(
-      html,
-      'pageToc',
-      content.pageToc ? `\n            ${content.pageToc}\n          ` : ''
-    );
-  }
-
-  fs.writeFileSync(htmlPath, html);
-  console.log(`Synced ${contentFile} → ${htmlFile}`);
-}
-
 function main() {
   if (!fs.existsSync(contentDir)) {
     throw new Error('content/pages missing — run node scripts/extract-content.mjs first');
@@ -193,17 +121,6 @@ function main() {
 
   for (const page of BIOGRAPHY_PAGES) {
     syncBiographyPage(page);
-  }
-
-  if (fs.existsSync(path.join(root, 'content/pages/these.json'))) {
-    syncThesisLanding();
-  }
-
-  for (const section of THESIS_SECTIONS) {
-    const contentPath = path.join(root, `content/pages/these-${section.slug}.json`);
-    if (fs.existsSync(contentPath)) {
-      syncThesisSection(section);
-    }
   }
 }
 

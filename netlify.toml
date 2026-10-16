@@ -2,6 +2,18 @@
   command = "npm run build"
   publish = "."
 
+[[redirects]]
+  from = "/fr/these/*"
+  to = "https://hal.science/tel-05682638"
+  status = 302
+  force = true
+
+[[redirects]]
+  from = "/assets/BURNING.MAN-DPW_These.anthropologie.EPHE.FloreMUGUET_ACTIF.pdf"
+  to = "https://hal.science/tel-05682638"
+  status = 302
+  force = true
+
 [[headers]]
   for = "/*"
   [headers.values]

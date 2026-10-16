@@ -6,8 +6,7 @@
   "scripts": {
     "build": "node scripts/sync-content.mjs",
     "dev": "node scripts/dev.mjs",
-    "sync": "node scripts/sync-content.mjs",
-    "extract": "node scripts/extract-content.mjs"
+    "sync": "node scripts/sync-content.mjs"
   },
   "devDependencies": {
     "@stackbit/cms-git": "^1.0.37",
